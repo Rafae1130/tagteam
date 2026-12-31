@@ -235,8 +235,9 @@ def tip_text(kind: str, items) -> str:
 
 KEY = "#010203"  # painted where the window is see-through (its rounded corners; Windows only)
 CARD_BG, ROW_BG, ROW_HOVER, DIM = "#18191d", "#222429", "#2a2d33", "#6d7078"
-ACCENTS = {"discussion": "#A78BFA", "handover": "#FF8A5B", "wakeup": "#F5C451"}
-START_HINT = {"discussion": "/tagteam:discussion", "handover": "/tagteam:handover", "wakeup": "/tagteam:wakeup"}
+ACCENTS = {"discussion": "#A78BFA", "handover": "#FF8A5B", "wakeup": "#F5C451", "build": "#F472B6"}
+START_HINT = {"discussion": "/tagteam:discussion", "handover": "/tagteam:handover", "wakeup": "/tagteam:wakeup",
+              "build": "/tagteam:build-together"}
 
 
 def _short(text, n):
@@ -477,6 +478,10 @@ class Pet:
                            arrowshape=shape, tags="info")
             cv.create_line(*self.pts([(cx + 8, cy + 3.5), (cx - 8, cy + 3.5)]), fill=color, width=w, arrow="last",
                            arrowshape=shape, tags="info")
+        elif kind == "build":  # stacked building blocks
+            for x0, y0, solid in ((-9, 1, False), (1, 1, False), (-4, -8, True)):
+                self.rrect(cv, cx + x0, cy + y0, cx + x0 + 8, cy + y0 + 8, 2, fill=color if solid else "",
+                           outline=color, width=w, tags="info")
         else:  # wakeup: an alarm clock
             cv.create_oval(*self.pts([(cx - 6.5, cy - 4.5), (cx + 6.5, cy + 8.5)]), outline=color, width=w, tags="info")
             cv.create_line(*self.pts([(cx, cy + 2), (cx, cy - 1.5), (cx, cy + 2), (cx + 3, cy + 2)]), fill=color,

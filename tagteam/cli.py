@@ -259,7 +259,9 @@ def cmd_build(root: str, args) -> int:
             from .pet import spawn
 
             spawn(root)
-        return run_build(root, cfg, project, builder=builder, tester=tester, rounds=rounds)
+        # flush: in the background this goes to build.log, which people read while it runs
+        return run_build(root, cfg, project, builder=builder, tester=tester, rounds=rounds,
+                         echo=lambda m: print(m, flush=True))
     if active_run(root):
         print(f"tagteam: a tagteam run is already active in {root}. Stop it first: tagteam stop -C \"{root}\"",
               file=sys.stderr)
@@ -280,8 +282,13 @@ def cmd_build(root: str, args) -> int:
     p = proc.spawn_detached([proc.python_exe(), "-m", "tagteam"] + argv, log, cwd=root, env=proc.module_env())
     print(f"tagteam (pid {p.pid}) is building this in the background: {builder} builds it, {tester} tests it "
           f"from the outside and reports back, {builder} fixes what it found, and so on until {tester} passes "
-          f"it (at most {rounds} rounds)." + (" Codex works in the Codex app, where you can watch it."
-                                              if args.codex_gui else ""))
+          f"it (at most {rounds} rounds).")
+    if args.codex_gui:
+        print(f"{tester} tests in the Codex app, where you can watch it: its thread opens there when "
+              f"{builder}'s first round is ready to test.")
+        from . import live
+
+        live.spawn(root)  # and Claude, which has no app to watch it in, shows its work in the live view
     print(f"Reports: {os.path.join(root, '.tagteam', 'build')}   Progress: tagteam status -C \"{root}\"   "
           f"Stop: tagteam stop -C \"{root}\"   Log: {log}")
     if args.pet:
@@ -425,6 +432,8 @@ def main(argv=None) -> int:
     pp = sub.add_parser("pet", parents=[common], help="open the floating status window")
     pp.add_argument("--details", action="store_true", help=argparse.SUPPRESS)  # kept so old scripts still work
     pp.add_argument("--detach", action="store_true", help="open it and return at once")
+    pl = sub.add_parser("live", parents=[common], help="open a window that shows what the agents are doing")
+    pl.add_argument("--detach", action="store_true", help="open it and return at once")
     sub.add_parser("status", parents=[common], help="show tasks left and each agent's usage")
     sub.add_parser("stop", parents=[common], help="stop the tagteam run in this folder")
     pc = sub.add_parser("check", parents=[common], help="send one agent a tiny prompt to test the setup")
@@ -447,6 +456,13 @@ def main(argv=None) -> int:
         return cmd_stop(root)
     if args.cmd in ("build-together", "build"):
         return cmd_build(root, args)
+    if args.cmd == "live":
+        from . import live
+
+        if args.detach:
+            live.spawn(root)
+            return 0
+        return live.run_live(root)
     if args.cmd == "usage":
         from . import watch
 

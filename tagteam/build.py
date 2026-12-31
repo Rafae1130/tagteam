@@ -197,7 +197,7 @@ def run_build(root: str, cfg: dict, project: str, builder: Optional[str] = None,
     with open(os.path.join(bdir, "project.md"), "w", encoding="utf-8") as f:
         f.write(project.rstrip() + "\n")
     stop_path = os.path.join(state_dir, "stop")
-    timeout = float(cfg["task_timeout_minutes"]) * 60
+    timeout = float(cfg.get("build_timeout_minutes") or 240) * 60
     sids: List[Optional[str]] = [None, None]
     log_md = [f"# Build together\n\n{project}\n\nBuilder: {builder}. Tester: {tester}.\n"]
     status = {"dir": bdir, "pid": os.getpid(), "project": clip(project, 100), "builder": builder,

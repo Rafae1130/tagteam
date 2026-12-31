@@ -238,6 +238,7 @@ class CodexAgent(Agent):
 
     supports_resume = True
     QUEUE_ARG_MAX = 20000   # longer prompts go through a file (Windows caps a command line at 32k)
+    GUI_INTRO = "You will get a task in this thread in a moment. For now reply with one word: ready"
     PICKUP_S = 90           # how long the app may take to start a queued turn before we reopen it
 
     def __init__(self, name, cfg):
@@ -334,12 +335,15 @@ class CodexAgent(Agent):
         if not self.cfg.get("gui"):
             return super().run(prompt, cwd, timeout_s, log_path, resume, stop)
         if not resume:
-            # A new thread is started headless (the app has no "new thread with this prompt" link),
-            # then shown in the app; every later turn runs in the app itself.
-            res = super().run(prompt, cwd, timeout_s, log_path, None, stop)
-            if res.session_id:
-                self._show(res.session_id, log_path)
-            return res
+            # The app cannot start a thread with a prompt, so a new thread begins with a one-word turn
+            # run headless. Then it is shown in the app and the real prompt runs there, so the person
+            # watches the work from its first step.
+            intro = super().run(self.GUI_INTRO, cwd, min(timeout_s, 600), log_path + ".intro.jsonl", None, stop)
+            if intro.limited or not intro.session_id:
+                return intro  # at its limit, or Codex did not start: the caller waits, retries or reports it
+            self._show(intro.session_id, log_path)
+            time.sleep(3)  # let the app load the thread before the message arrives
+            resume = intro.session_id
         return self._gui_turn(prompt, cwd, timeout_s, log_path, resume, stop)
 
     @staticmethod

@@ -9,6 +9,7 @@ session gets the work back after its limit resets. Only one agent runs at any ti
 import json
 import os
 import subprocess
+import sys
 import time
 from typing import Optional, Tuple
 
@@ -176,6 +177,10 @@ class Supervisor:
     def say(self, msg: str) -> None:
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
         self.echo(line)
+        try:
+            sys.stdout.flush()  # in the background this is handoff.log, read while the run goes on
+        except (AttributeError, OSError, ValueError):
+            pass
         try:
             with open(os.path.join(self.dir, "tagteam.log"), "a", encoding="utf-8") as f:
                 f.write(line + "\n")

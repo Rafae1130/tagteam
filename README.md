@@ -156,7 +156,8 @@ chat afterwards).
 | `/tagteam:discussion <question>` | Claude and Codex discuss the question until they agree; the chat shows you the final answer. Codex runs headless. |
 | `/tagteam:discussion_gui <question>` | The same, but Codex's side of the discussion runs in the Codex desktop app. |
 | `/tagteam:build-together <what to build>` | Claude builds the project in this folder and writes build notes (how to build, run and use it). Codex then tests it as an expert tester who sees only your description and those notes, never Claude's conversation, and writes a report with findings and a PASS or FAIL verdict. Claude fixes what the report found, Codex tests again, and so on until Codex passes it or 5 rounds are done (`--rounds N`). Runs in the background; `/tagteam:status` shows the round and the verdicts. |
-| `/tagteam:build-together_gui <what to build>` | The same, but Codex tests in the Codex desktop app, where you can watch it. |
+| `/tagteam:build-together_gui <what to build>` | The same, but Codex tests in the Codex desktop app, where you can watch it, and the live view opens to show Claude's side. |
+| `/tagteam:live` | Opens the live view: a window that follows the tagteam run in this folder and shows what the working agent says, the commands it runs and the files it edits. Claude runs without a window of its own, so this is where you watch it. It only reads tagteam's logs, so closing it stops nothing. |
 | `/tagteam:pet` | Opens the floating status window: how many discussions, handovers and wakeups are running, with each one's status when you hover over its bar. |
 | `/tagteam:gui` | Opens the session window. |
 | `/tagteam:sessions`, `/tagteam:status`, `/tagteam:stop` | List sessions, show progress, stop the run. |
@@ -171,7 +172,12 @@ and Claude is told which files. Claude may run shell commands (its Bash tool is 
 your tagteam.json says otherwise), because it has to run what it builds; Codex works in its
 workspace-write sandbox. The project description, the build notes, every report and a summary
 are saved under `.tagteam/build/`. Usage limits are slept through, as everywhere in tagteam. The
-pet shows a fourth bar, Build.
+pet shows a fourth bar, Build. A build turn may take up to 4 hours (`build_timeout_minutes` in
+tagteam.json) before tagteam stops it and asks again.
+
+In the Codex app modes, a new Codex thread starts with a one-word turn ("ready"), because the app
+cannot open a thread with a prompt in it; the real task then runs in the app, so you can watch it
+from its first command.
 
 ### How handover mode works
 

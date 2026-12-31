@@ -24,6 +24,7 @@ DEFAULTS = {
     "reset_buffer_seconds": 120,
     "unknown_reset_retry_minutes": 30,
     "task_timeout_minutes": 60,
+    "build_timeout_minutes": 240,  # one build-together turn: building a real project takes longer
     "max_iterations": 200,
     "max_consecutive_failures": 3,
     "tasks_file": "TASKS.md",
