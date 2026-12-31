@@ -7,10 +7,15 @@ Run AI coding agents in shifts around their usage limits.
   agent's limit resets, the work is handed back.
 - **One agent:** when the agent hits its limit, tagteam sleeps until the limit resets and carries on.
 - **Sessions:** instead of a task list, pick one of your Claude Code or Codex conversations (in a
-  window, or with `/tagteam:handover` inside the chat). tagteam resumes that exact session, lends the
-  work to the other agent while its limit is used up, and gives it back after the reset.
+  window). tagteam resumes that exact session, lends the work to the other agent while its limit
+  is used up, and gives it back after the reset.
+- **Handover mode:** type `/tagteam:handover` in a Claude Code chat and keep working. At 95% of a
+  usage window tagteam stops the chat and Codex continues; it stays on until `/tagteam:handover off`.
 - **Discussion:** Claude and Codex research a question separately, then trade answers and comments
   until they agree, and you get one joint decision or plan.
+- **Build together:** Claude builds the project you describe; Codex tests it from the outside, like an
+  expert who knows nothing about how it was built, and reports back; Claude fixes what it found, and
+  so on until Codex passes it.
 
 Only one agent ever works at a time. tagteam starts an agent, waits for its process to exit,
 commits, and only then decides who goes next. Switches therefore only happen between tasks,
@@ -145,18 +150,52 @@ chat afterwards).
 
 | Command | What it does |
 |---|---|
-| `/tagteam:handover [codex\|claude\|solo] [instruction]` | The chat writes `HANDOFF.md`, then tagteam takes this session over in the background once the chat goes quiet: it hands over when a usage window reaches 95% and gets the session back after the reset. Naming an agent picks who takes over then; it never switches right away. Codex runs headless. |
-| `/tagteam:handover_gui [codex\|claude\|solo] [instruction]` | The same, but Codex works in the Codex desktop app, where you can watch it and type into its thread. |
+| `/tagteam:handover [off] [codex\|claude] [instruction]` | Turns on handover for this chat until `/tagteam:handover off`. Keep working in the chat as usual. When Claude reaches 95% of its 5-hour or weekly window, tagteam stops the chat and blocks its prompts; only then does Claude write `HANDOFF.md` (from a copy of the session) and Codex continue the work in the background. Claude gets it back after the reset. When that run ends, the chat works again and its next message is told what happened. `off` stops Codex and gives the session back to the chat at once. Codex runs headless. |
+| `/tagteam:handover_gui [off] [codex\|claude] [instruction]` | The same, but Codex works in the Codex desktop app, where you can watch it and type into its thread. |
 | `/tagteam:wakeup [instruction]` | This session keeps going on its own: at each usage limit tagteam sleeps until the reset and resumes it. |
 | `/tagteam:discussion <question>` | Claude and Codex discuss the question until they agree; the chat shows you the final answer. Codex runs headless. |
 | `/tagteam:discussion_gui <question>` | The same, but Codex's side of the discussion runs in the Codex desktop app. |
+| `/tagteam:build-together <what to build>` | Claude builds the project in this folder and writes build notes (how to build, run and use it). Codex then tests it as an expert tester who sees only your description and those notes, never Claude's conversation, and writes a report with findings and a PASS or FAIL verdict. Claude fixes what the report found, Codex tests again, and so on until Codex passes it or 5 rounds are done (`--rounds N`). Runs in the background; `/tagteam:status` shows the round and the verdicts. |
+| `/tagteam:build-together_gui <what to build>` | The same, but Codex tests in the Codex desktop app, where you can watch it. |
 | `/tagteam:pet` | Opens the floating status window: how many discussions, handovers and wakeups are running, with each one's status when you hover over its bar. |
 | `/tagteam:gui` | Opens the session window. |
 | `/tagteam:sessions`, `/tagteam:status`, `/tagteam:stop` | List sessions, show progress, stop the run. |
 
+### How build together works
+
+Each agent keeps its own session for the whole build, so Claude remembers its code and Codex
+remembers its earlier findings and checks whether they were fixed. Each of Claude's rounds is saved
+as a git commit (tagteam starts a repository if the folder has none). The tester must not change
+the project; whatever it changes anyway is put aside with `git stash` before Claude's next round,
+and Claude is told which files. Claude may run shell commands (its Bash tool is allowed unless
+your tagteam.json says otherwise), because it has to run what it builds; Codex works in its
+workspace-write sandbox. The project description, the build notes, every report and a summary
+are saved under `.tagteam/build/`. Usage limits are slept through, as everywhere in tagteam. The
+pet shows a fourth bar, Build.
+
+### How handover mode works
+
+The plugin adds hooks that run on each prompt, tool call and turn end of every chat. In a chat
+where handover is not on they only check that one small file is missing and exit. In a chat
+where it is on, they compare Claude's usage with the threshold. tagteam reads the usage the way the
+VS Code extension does for its usage panel: it asks the `claude` program, which looks it up without
+running a model, so the check uses none of your quota. The number is cached and refreshed in the
+background (every 15 s when close to the threshold), so the chat never waits for it.
+
+At the threshold the hook stops the chat's turn before its next tool call, or at the end of the
+turn, and blocks new prompts in that chat with a message saying who has the session. tagteam
+then starts: Claude writes the handoff note in a copy (fork) of the session, so the chat's own
+session file is only ever written by the chat. Codex continues from the note and the end of the
+conversation, including slash commands and their instructions. If Claude hits a hard limit before
+the threshold is seen, Codex starts without a note. Usage is only reported for claude.ai Pro and
+Max logins; with an API key, handover happens when Claude hits its limit.
+
 The commands run the plugin's own copy of tagteam (`bin/tagteam.py`), so nothing else needs to be
-installed besides Python 3.9+. The same things work from a terminal: `tagteam handover`,
-`tagteam wakeup` (both take `--session <id>`), `tagteam discuss "question"`. Add `--codex-gui` to any
+installed besides Python 3.9+. The same things work from a terminal: `tagteam handover [off]`,
+`tagteam wakeup` (both take `--session <id>`), `tagteam discuss "question"`,
+`tagteam build-together "what to build"` (`--builder`, `--tester`, `--rounds`). `tagteam handover --now`
+hands a session over right away instead (it waits until the chat has been quiet for 30 s, then
+takes over), and `tagteam usage` shows Claude's usage. Add `--codex-gui` to any
 of them (and to `tagteam run`) for the Codex app mode; the window has a checkbox for it.
 
 ### Codex in its desktop app (`--codex-gui`)
@@ -199,8 +238,8 @@ tagteam pet                  # open it, any time
 tagteam run --pet            # or open it when a run starts
 ```
 
-The pet is a small window that floats on top of your other windows. It has three bars,
-Discussion, Handover and Wakeup, and each one counts the tagteam runs of that kind that are
+The pet is a small window that floats on top of your other windows. It has four bars,
+Discussion, Handover, Wakeup and Build, and each one counts the tagteam runs of that kind that are
 active on this computer right now, in any folder. Each run is one segment of its bar: in the
 working agent's colour, blue while it sleeps through a usage limit, grey while it waits (for
 example for the chat to go quiet). Hover over a bar to see each run's folder, session, status

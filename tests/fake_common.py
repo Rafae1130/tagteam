@@ -68,8 +68,37 @@ def record_prompt(agent, resume, session, prompt):
                                 "runs": runs}) + "\n")
 
 
+def build_reply(agent, prompt):
+    """Build together: the builder adds to app.txt and writes its notes; the tester answers with the
+    next verdict of FAKE_TEST_VERDICTS (FAKE_TESTER_STRAY=1: it also edits the project once)."""
+    m = re.search(r"^The build notes file: (.+)$", prompt, re.M)
+    if m:
+        with open("app.txt", "a", encoding="utf-8") as f:
+            f.write(f"{agent} built a round\n")
+        with open(m.group(1).strip(), "w", encoding="utf-8") as f:
+            f.write(f"Run: type app.txt ({agent} notes, round {prompt.count('tested round') + 1})\n")
+        return f"{agent}: built this round (BUILDER-ONLY-DETAIL)"
+    if "expert software tester" in prompt or "new version ready" in prompt:
+        path = os.environ["FAKE_TESTER_STATE"]
+        st = load_state(path, {"n": 0})
+        verdicts = os.environ.get("FAKE_TEST_VERDICTS", "PASS").split(",")
+        word = verdicts[min(st["n"], len(verdicts) - 1)]
+        st["n"] += 1
+        save_state(path, st)
+        if os.environ.get("FAKE_TESTER_STRAY") == "1" and st["n"] == 1:
+            with open("app.txt", "a", encoding="utf-8") as f:
+                f.write("tester was here\n")
+            with open("tester-fix.txt", "w", encoding="utf-8") as f:
+                f.write("x\n")
+        return f"Report {st['n']} by {agent}: found bug B{st['n']}.\nVERDICT: {word}"
+    return None
+
+
 def session_reply(agent, prompt):
     """What a session-mode or discussion turn answers, or None for ordinary work."""
+    built = build_reply(agent, prompt)
+    if built:
+        return built
     if "structured discussion" in prompt:
         return f"{agent} research answer"
     if "VERDICT" in prompt:

@@ -1,4 +1,4 @@
-"""The pet: a small floating window with three bars, Discussion, Handover and Wakeup.
+"""The pet: a small floating window with four bars: Discussion, Handover, Wakeup and Build.
 
 Each bar counts the runs of that kind that are active on this computer right now, with one
 segment per run coloured by what it is doing; hovering over a bar lists each run's status.
@@ -157,9 +157,9 @@ def spawn(root: str):
         return None
 
 
-# ---- every active run on this computer, for the three bars ---------------------
+# ---- every active run on this computer, for the bars ---------------------
 
-KIND_LABELS = (("discussion", "Discussion"), ("handover", "Handover"), ("wakeup", "Wakeup"))
+KIND_LABELS = (("discussion", "Discussion"), ("handover", "Handover"), ("wakeup", "Wakeup"), ("build", "Build"))
 AGENT_COLORS = {"claude": DEFAULT_COLORS[0], "codex": DEFAULT_COLORS[1]}
 SLEEP_COLOR = "#6E8CD8"
 
@@ -191,8 +191,9 @@ def describe(entry: dict, now: float) -> dict:
     if phase == "working":
         state, color = "working", agent_color(agent)
         task = str(live.get("task") or "")
-        if entry.get("kind") == "discussion" and task.startswith("discussion: "):
-            text = f"{agent.capitalize()}: {task[len('discussion: '):]}"
+        prefix = f"{entry.get('kind')}: "
+        if entry.get("kind") in ("discussion", "build") and task.startswith(prefix):
+            text = f"{agent.capitalize()}: {task[len(prefix):]}"
         else:
             text = f"{agent.capitalize()} is working"
     elif phase == "sleeping":
@@ -267,7 +268,7 @@ class Pet:
     W = 256  # sizes before DPI scaling
     TOP = 106  # the creature's area
     ROW_H, ROW_GAP, PAD = 54, 8, 10
-    H = TOP + 3 * ROW_H + 2 * ROW_GAP + PAD
+    H = TOP + len(KIND_LABELS) * ROW_H + (len(KIND_LABELS) - 1) * ROW_GAP + PAD
     TIP_W = 300
 
     def __init__(self):
@@ -486,7 +487,7 @@ class Pet:
                 cv.create_line(*self.pts([(cx + s * 4, cy + 8), (cx + s * 6, cy + 10.5)]), fill=color, width=w,
                                tags="info")
 
-    # the three rows; refreshed every second and on hover
+    # the rows; refreshed every second and on hover
     def draw_info(self):
         cv = self.cv
         cv.delete("info")

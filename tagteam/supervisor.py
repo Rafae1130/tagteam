@@ -67,15 +67,18 @@ for its notes{since}, then continue.
 {rules}"""
 
 TAKEOVER_PROMPT = """\
-You are taking over a coding session from {other}, which is paused. Continue its work in this \
-folder. {note}
+You are taking over a coding session from {other}, which is paused. Continue the work it was doing \
+in this folder. {note}
 
 {rules}
 
-## The user's original request
+## How the session started
 {goal}
 
-## The end of {other}'s conversation
+## The end of {other}'s conversation (newest last)
+The user's latest requests below, together with the handoff note, are the work in progress: continue \
+that, even where it goes beyond how the session started.
+
 {tail}"""
 
 NOTE_PROMPT = """\
@@ -111,10 +114,11 @@ class Supervisor:
     def __init__(self, root: str, cfg: dict, echo=print, session: Optional[sessions.Session] = None,
                  instruction: Optional[str] = None, wait_quiet: bool = False, quiet_s: float = 30,
                  first: Optional[str] = None, note_written: bool = False, handoff_at: Optional[float] = None,
-                 kind: Optional[str] = None):
+                 kind: Optional[str] = None, watch: Optional[str] = None):
         """session: continue this conversation instead of working through TASKS.md.
         wait_quiet: first wait until the chat that owns the session has gone quiet.
-        first: agent for the first turn. note_written: the chat already wrote the handoff note."""
+        first: agent for the first turn. note_written: the chat already wrote the handoff note.
+        watch: started by /tagteam:handover's hooks, which have just stopped the chat at the threshold."""
         self.root = os.path.abspath(root)
         self.cfg = cfg
         self.echo = echo
@@ -130,6 +134,7 @@ class Supervisor:
         self.wait_quiet, self.quiet_s = wait_quiet, quiet_s
         self.first = first
         self._note_written = note_written
+        self.watch = watch
         main, sec = cfg["main"], cfg.get("secondary") or None
         if session:
             main, sec = self._session_roles(session.agent, main, sec)
@@ -220,12 +225,28 @@ class Supervisor:
         self.state["focus"] = {"agent": self.main, "type": s.agent, "id": s.id, "title": s.title, "path": s.path}
         self.state.setdefault("sessions", {})[self.main] = s.id
         self.state["session_done"] = False
+        if self.watch and self.cfg["agents"][self.main].get("type") == "claude":
+            self._seed_claude_usage()
+            # Claude continues in a copy of the chat's session: the chat's own file is written by the chat
+            # alone, even when someone types into the stopped chat while tagteam works.
+            self.agents[self.main].fork_ids = frozenset({s.id})
         if s.limited_now():
             # The chat stopped at its limit: the other agent starts, with no note to ask for.
             self.record(self.main, RunResult(limited=True, resets_at=s.resets_at), time.time())
             self.state["current"], self.state["last_outcome"] = self.main, "limited"
-        elif self._note_written:
+        elif self._note_written or self.watch:
             self.state["current"], self.state["last_outcome"] = self.main, "done"
+
+    def _seed_claude_usage(self) -> None:
+        """The chat stopped at the threshold: start from Claude's real usage, so it is not picked again
+        before its window resets."""
+        from . import watch
+        from .agents import Window
+
+        u = watch.cached_usage() or {}
+        wins = {k: Window(w.get("used"), w.get("resets_at")) for k, w in (u.get("windows") or {}).items()}
+        if wins:
+            self.record(self.main, RunResult(ok=True, windows=wins), time.time())
 
     def session_prompt(self, name: str, prev: Optional[str]) -> Tuple[str, Optional[str]]:
         """The prompt for this turn and the session id to resume (None = a new session)."""
@@ -242,7 +263,7 @@ class Supervisor:
             goal = (fs.first_prompt if fs else "") or "(not recorded)"
             if len(goal) > 4000:
                 goal = goal[:4000] + "\n[...]"
-            note = (f"Read {hf} first: it is {src}'s handoff note."
+            note = (f"Read {hf} first: it is {src}'s handoff note on the work in progress and what comes next."
                     if os.path.isfile(os.path.join(self.root, hf))
                     else "There is no handoff note, so the conversation below is your context.")
             tail = sessions.dialog_tail(s) if s else "(not available)"
@@ -477,9 +498,12 @@ class Supervisor:
             self.say(f"tagteam started in {self.root} ({mode}; {waits}).")
         self.live("starting")
         if self.session and self.wait_quiet:
-            self.say("Waiting until the chat that owns this session goes quiet...")
+            self.say("Waiting for the stopped chat's last write..." if self.watch
+                     else "Waiting until the chat that owns this session goes quiet...")
             self.live("waiting", message="Waiting for the chat to go quiet")
-            sessions.wait_until_quiet(self.session, quiet_s=self.quiet_s, stop=self.stop_requested)
+            # A chat stopped by the handover hooks has finished its last write within milliseconds.
+            give_up = self.quiet_s if self.watch else 900
+            sessions.wait_until_quiet(self.session, quiet_s=self.quiet_s, give_up_s=give_up, stop=self.stop_requested)
         first = self.first
         while True:
             if self.stop_requested():

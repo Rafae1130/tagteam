@@ -18,7 +18,7 @@ def main():
     prompt = sys.stdin.read()
     argv = sys.argv[1:]
     resume = argv[argv.index("--resume") + 1] if "--resume" in argv else None
-    sid = resume or str(uuid.uuid4())
+    sid = str(uuid.uuid4()) if not resume or "--fork-session" in argv else resume
     record_prompt("claude", resume, sid, prompt)
     path = os.environ["FAKE_CLAUDE_STATE"]
     step, reset = env_float("FAKE_STEP", 0.5), env_float("FAKE_RESET", 5)

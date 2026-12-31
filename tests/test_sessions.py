@@ -43,6 +43,9 @@ def claude_session(home, cwd, sid, items, title=None, age=None):
             if kind == "user":
                 obj = {"parentUuid": None, "isSidechain": False, "type": "user",
                        "message": {"role": "user", "content": text}}
+            elif kind == "meta":  # text Claude Code adds, e.g. a slash command's expansion
+                obj = {"parentUuid": "p", "isSidechain": False, "type": "user", "isMeta": True,
+                       "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
             elif kind == "assistant":
                 obj = {"parentUuid": "p", "isSidechain": False, "type": "assistant",
                        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
@@ -250,7 +253,7 @@ class SessionRelay(Base):
         # reads 47% and 94%, and Codex gets it only after Claude reports 141% (over the 95% default).
         env = dict(os.environ, PYTHONPATH=ROOT, FAKE_DONE_ON="taking over", FAKE_STEP="0.47", FAKE_RESET="3600")
         r = subprocess.run([sys.executable, "-m", "tagteam", "handover", "-C", self.proj, "--session", SID,
-                            "--to", "codex", "--foreground", "--quiet-seconds", "0.3"],
+                            "--to", "codex", "--now", "--foreground", "--quiet-seconds", "0.3"],
                            capture_output=True, text=True, env=env, timeout=120)
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
@@ -259,6 +262,38 @@ class SessionRelay(Base):
         self.assertEqual(agents[-1], "codex", out)
         self.assertIn("Handing off to codex (claude: 5h window at 141%)", out)
         self.assertEqual(self.calls()[0]["runs"], ["handover"])  # the pet counts it under Handover
+
+    def test_run_started_by_the_handover_hooks(self):
+        """The hooks stopped the chat at 96%: Claude writes the note in its session, Codex continues, and
+        Claude is not picked again before its window resets. The watch learns that the run ended."""
+        from tagteam import watch
+
+        with open(os.path.join(self.proj, "tagteam.json"), "w", encoding="utf-8") as f:
+            json.dump({"keep_awake": False, "reset_buffer_seconds": 0, "agents": {
+                "claude": {"command": [sys.executable, os.path.join(HERE, "fake_claude.py")], "args": []},
+                "codex": {"command": [sys.executable, os.path.join(HERE, "fake_codex.py")], "args": []}}}, f)
+        watch.arm(SID, self.proj, "codex", 95)
+        w = watch.load(SID)
+        w.update(state="handed", since=time.time(), why="Claude reached 96% of its 5-hour window")
+        watch.save(w)
+        watch._write(watch.usage_path(), {"fetched": time.time(), "windows": {
+            "5h": {"used": 96.0, "resets_at": time.time() + 3600}, "7d": {"used": 20.0, "resets_at": time.time() + 9e4}}})
+        env = dict(os.environ, PYTHONPATH=ROOT, FAKE_STEP="0.0", FAKE_DONE_ON="taking over")
+        r = subprocess.run([sys.executable, "-m", "tagteam", "run", "-C", self.proj, "--session", SID,
+                            "--kind", "handover", "--watch", SID, "--wait-quiet", "--quiet-seconds", "0.3",
+                            "--handoff-at", "95", "--secondary", "codex", "--first", "codex", "--no-commit"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        out = r.stdout + r.stderr
+        self.assertEqual(r.returncode, 0, out)
+        calls = self.calls()
+        self.assertEqual([c["agent"] for c in calls], ["claude", "codex"], out)
+        self.assertIn("Do not start anything new", calls[0]["prompt"])  # the note, in a copy of the session
+        self.assertEqual(calls[0]["resume"], SID)
+        self.assertNotEqual(calls[0]["session"], SID)  # forked: the chat's own file stays the chat's
+        self.assertIn("Handing off to codex (claude: 5h window at 96%)", out)
+        w = watch.load(SID)
+        self.assertEqual(w["state"], "watching")
+        self.assertIn("it reported the work finished", w["notice"])
 
     def test_wakeup_is_counted_as_wakeup(self):
         with open(os.path.join(self.proj, "tagteam.json"), "w", encoding="utf-8") as f:
@@ -311,6 +346,27 @@ class SessionRelay(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("already runs on claude", r.stderr)
         self.assertEqual(self.calls(), [])
+
+    def test_slash_commands_reach_the_agent_that_takes_over(self):
+        """Work started with a slash command is stored as tags plus a hidden expansion; the agent that
+        takes over must still see it, while tagteam's own and built-in commands stay out."""
+        claude_session(self.chome, self.proj, SID, [
+            ("user", "Build the widget"), ("assistant", "Built."),
+            ("user", "<command-message>tagteam:handover</command-message>\n<command-name>/tagteam:handover</command-name>"),
+            ("meta", "The user wants handover mode for this chat."), ("assistant", "Handover is on."),
+            ("user", "<command-name>/clear</command-name>"),
+            ("user", "<command-message>fix-ci</command-message>\n<command-name>/fix-ci</command-name>\n"
+                     "<command-args>on main</command-args>"),
+            ("meta", "Make every CI job pass. " + "x" * 3000), ("tool_use", ""), ("tool_result", "")])
+        s = sessions.find_session(self.proj, SID)
+        tail = sessions.dialog_tail(s)
+        self.assertIn("/fix-ci on main\n(the command's instructions:)\nMake every CI job pass.", tail)
+        self.assertLess(len(tail), 2500)  # the expansion is cut to its start
+        self.assertNotIn("/tagteam:handover", tail)
+        self.assertNotIn("wants handover mode", tail)
+        self.assertNotIn("/clear", tail)
+        self.assertEqual(s.first_prompt, "Build the widget")
+        self.assertTrue(s.turn_open)  # the hidden expansion does not count as a finished turn
 
     def test_waits_for_the_chat_to_go_quiet(self):
         claude_session(self.chome, self.proj, SID, [("user", "Build the widget")])  # turn still open

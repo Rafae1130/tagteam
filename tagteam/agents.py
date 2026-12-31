@@ -71,6 +71,7 @@ class Agent:
         env = dict(os.environ)
         for k, v in (self.cfg.get("env") or {}).items():
             env[str(k)] = str(v)
+        env["TAGTEAM_AGENT"] = self.name  # tagteam's handover hooks leave this agent's turns alone
         return env
 
     supports_resume = False
@@ -159,10 +160,14 @@ class ClaudeAgent(Agent):
         exe = self._exe()[0]
         return bool(shutil.which(exe)) or os.path.isfile(exe)
 
+    fork_ids = frozenset()  # sessions to continue as a copy, leaving the original file to its chat
+
     def build(self, prompt, resume=None):
         cmd = self._exe() + ["-p", "--output-format", "stream-json", "--verbose"]
         if resume:
             cmd += ["--resume", resume]
+            if resume in self.fork_ids:
+                cmd.append("--fork-session")
         return cmd + self.args, prompt
 
     def env(self):

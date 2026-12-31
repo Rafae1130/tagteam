@@ -11,7 +11,7 @@ from typing import Optional
 from . import __version__, gitops, proc, sessions, tasks
 from .config import ConfigError, build_config, find_config, write_default_config
 from .lock import LOCK_NAME, _read, pid_alive
-from .supervisor import EXIT_ERROR, Supervisor
+from .supervisor import EXIT_ERROR, EXIT_INTERRUPTED, Supervisor
 
 
 def _as_interrupt(*_):
@@ -104,8 +104,61 @@ def codex_gui(cfg: dict) -> Optional[str]:
     return None
 
 
+def cmd_handover_watch(root: str, args) -> int:
+    """/tagteam:handover: watch this chat and hand its session over at the threshold, until turned off."""
+    from . import watch
+
+    s = _find(root, args.session)
+    if not s:
+        return EXIT_ERROR
+    if args.action == "off":
+        print(watch.disarm(s.id))
+        return 0
+    if s.agent != "claude":
+        print("tagteam: handover mode watches a Claude Code chat. To hand this Codex session over now, "
+              "add --now.", file=sys.stderr)
+        return EXIT_ERROR
+    work = s.cwd if s.cwd and os.path.isdir(s.cwd) else root
+    at = args.handoff_at if args.handoff_at is not None else 95.0
+    try:
+        cfg = build_config(work, {"secondary": args.to, "git_commit": False if args.no_commit else None})
+        err = codex_gui(cfg) if args.codex_gui else None
+        sup = Supervisor(work, cfg, echo=lambda _: None, session=s, handoff_at=at)
+        err = err or sup.check_setup()
+        if not err and args.to and args.to != sup.secondary:
+            err = f"this session already runs on {args.to}; name the agent that should take over"
+        if not err and not sup.secondary:
+            err = "no other agent is configured to take over; install Codex, or use /tagteam:wakeup"
+    except ConfigError as e:
+        err = str(e)
+    if err:
+        print(f"tagteam: {err}", file=sys.stderr)
+        return EXIT_ERROR
+    u = watch.refresh_usage(sup.agents[sup.main]._exe())
+    w = watch.arm(s.id, work, sup.secondary, at, codex_gui=args.codex_gui, instruction=args.instruction,
+                  no_commit=args.no_commit, handoff_file=cfg["handoff_file"])
+    print(f'Handover is on for this chat (session {s.short} "{s.title}"). Keep working here as usual.')
+    pct = watch.peak(u)[0]
+    if u.get("error") == "unavailable" or pct is None:
+        print("tagteam cannot read this account's usage (only claude.ai Pro and Max logins report it), so it "
+              f"hands over when Claude hits its limit instead of at {at:.0f}%.")
+    else:
+        print(f"Claude is at {watch.usage_text(u)}.")
+    print(f"When a usage window reaches {at:.0f}%, tagteam stops this chat, Claude writes {cfg['handoff_file']} from "
+          f"a copy of this session, and {sup.secondary} continues it in the background"
+          + (" in the Codex app, where you can watch it" if args.codex_gui else "")
+          + f"; Claude gets the session back after the reset. It stays on until /tagteam:handover off.")
+    if pct is not None and pct >= at:
+        print(f"Claude is already past {at:.0f}%, so the handover starts at the end of this turn.")
+    if args.pet:
+        cmd_pet_detached(work)
+    return 0
+
+
 def cmd_handoff(root: str, args, wakeup: bool = False) -> int:
     """Called from inside a chat: tagteam takes over that chat's session once the chat goes quiet."""
+    if not wakeup and not args.now:
+        return cmd_handover_watch(root, args)
     s = _find(root, args.session)
     if not s:
         return EXIT_ERROR
@@ -171,6 +224,68 @@ def cmd_handoff(root: str, args, wakeup: bool = False) -> int:
     print(f'Watch: tagteam pet -C "{work}"   Stop: tagteam stop -C "{work}"   Log: {log}')
     if args.pet:
         cmd_pet_detached(work)
+    return 0
+
+
+def cmd_build(root: str, args) -> int:
+    """One agent builds the project, the other tests it from the outside, round after round."""
+    from .build import agents_for, run_build
+
+    project = " ".join(args.project).strip()
+    if args.file:
+        try:
+            with open(args.file, encoding="utf-8-sig") as f:
+                project = (project + "\n\n" + f.read()).strip()
+        except OSError as e:
+            print(f"tagteam: cannot read {args.file}: {e}", file=sys.stderr)
+            return EXIT_ERROR
+    if not project:
+        print('tagteam: say what to build, e.g. tagteam build-together "a CLI that converts CSV to JSON"',
+              file=sys.stderr)
+        return EXIT_ERROR
+    try:
+        cfg = build_config(root, {"wait_for_reset": args.wait, "git_commit": False if args.no_commit else None})
+        err = codex_gui(cfg) if args.codex_gui else None
+        if err:
+            raise ConfigError(err)
+        (builder, tester), _ = agents_for(cfg, args.builder, args.tester)
+    except ConfigError as e:
+        print(f"tagteam: {e}", file=sys.stderr)
+        return EXIT_ERROR
+    rounds = max(1, args.rounds)
+    if args.foreground:
+        graceful_signals()
+        if args.pet:
+            from .pet import spawn
+
+            spawn(root)
+        return run_build(root, cfg, project, builder=builder, tester=tester, rounds=rounds)
+    if active_run(root):
+        print(f"tagteam: a tagteam run is already active in {root}. Stop it first: tagteam stop -C \"{root}\"",
+              file=sys.stderr)
+        return EXIT_ERROR
+    req = os.path.join(root, ".tagteam", "build-request.md")
+    os.makedirs(os.path.dirname(req), exist_ok=True)
+    with open(req, "w", encoding="utf-8") as f:
+        f.write(project + "\n")
+    argv = ["build-together", "-C", root, "--foreground", "--file", req, "--rounds", str(rounds),
+            "--builder", builder, "--tester", tester]
+    if args.no_commit:
+        argv.append("--no-commit")
+    if args.wait is False:
+        argv.append("--no-wait")
+    if args.codex_gui:
+        argv.append("--codex-gui")
+    log = os.path.join(root, ".tagteam", "build.log")
+    p = proc.spawn_detached([proc.python_exe(), "-m", "tagteam"] + argv, log, cwd=root, env=proc.module_env())
+    print(f"tagteam (pid {p.pid}) is building this in the background: {builder} builds it, {tester} tests it "
+          f"from the outside and reports back, {builder} fixes what it found, and so on until {tester} passes "
+          f"it (at most {rounds} rounds)." + (" Codex works in the Codex app, where you can watch it."
+                                              if args.codex_gui else ""))
+    print(f"Reports: {os.path.join(root, '.tagteam', 'build')}   Progress: tagteam status -C \"{root}\"   "
+          f"Stop: tagteam stop -C \"{root}\"   Log: {log}")
+    if args.pet:
+        cmd_pet_detached(root)
     return 0
 
 
@@ -256,15 +371,21 @@ def main(argv=None) -> int:
     pr.add_argument("--note-written", action="store_true", help=argparse.SUPPRESS)
     pr.add_argument("--dry-run", action="store_true", help="check the setup and exit")
     pr.add_argument("--codex-gui", action="store_true", help="run Codex in the Codex desktop app (Windows/macOS) so you can watch it, instead of headless")
+    pr.add_argument("--watch", help=argparse.SUPPRESS)  # started by the handover hooks of this chat session
 
     ps = sub.add_parser("sessions", parents=[common], help="list the Claude Code and Codex sessions of a folder")
     ps.add_argument("--all", action="store_true", help="list the folders that have sessions instead")
 
-    for name, text in (("handover", "hand this chat's session to tagteam, which continues it in the background"),
+    for name, text in (("handover", "hand this chat's session over when Claude reaches 95%% of a usage window"),
                        ("wakeup", "resume this chat's session automatically after each usage-limit reset")):
         ph = sub.add_parser(name, parents=[common], help=text, aliases=["handoff"] if name == "handover" else [])
         ph.add_argument("--session", default="latest", help="session id (default: the newest one in the folder)")
         if name == "handover":
+            ph.add_argument("action", nargs="?", choices=["on", "off"], default="on",
+                            help="on (default): watch this chat and hand it over at the threshold, until "
+                                 "turned off; off: stop watching, and stop the other agent if it has the session")
+            ph.add_argument("--now", action="store_true",
+                            help="hand the session over now instead, once the chat has been quiet for 30 s")
             ph.add_argument("--to", help="agent that takes over when this session's agent reaches the "
                                          "threshold (default: the other configured agent); it does not switch now")
             ph.add_argument("--handoff-at", type=float, help="hand over at this %% of a usage window (default 95)")
@@ -285,6 +406,20 @@ def main(argv=None) -> int:
                     help="stop instead of waiting when an agent hits its usage limit")
     pd.add_argument("--codex-gui", action="store_true", help="run Codex in the Codex desktop app (Windows/macOS) so you can watch it, instead of headless")
 
+    pb = sub.add_parser("build-together", parents=[common], aliases=["build"],
+                        help="one agent builds a project, the other tests it from the outside, until it passes")
+    pb.add_argument("project", nargs="*", help="what to build")
+    pb.add_argument("--file", help="read the project description from this file")
+    pb.add_argument("--rounds", type=int, default=5, help="most build-and-test rounds (default 5)")
+    pb.add_argument("--builder", help="agent that builds (default: the main agent)")
+    pb.add_argument("--tester", help="agent that tests (default: the secondary agent)")
+    pb.add_argument("--no-wait", dest="wait", action="store_false", default=None,
+                    help="stop instead of waiting when an agent hits its usage limit")
+    pb.add_argument("--no-commit", action="store_true", help="do not commit each round")
+    pb.add_argument("--foreground", action="store_true", help="run here instead of in the background")
+    pb.add_argument("--pet", action="store_true", help="also open the floating status window")
+    pb.add_argument("--codex-gui", action="store_true", help="run Codex in the Codex desktop app (Windows/macOS) so you can watch it, instead of headless")
+
     pg = sub.add_parser("gui", parents=[common], help="open the session picker window")
     pg.add_argument("--detach", action="store_true", help="open it and return at once")
     pp = sub.add_parser("pet", parents=[common], help="open the floating status window")
@@ -294,6 +429,8 @@ def main(argv=None) -> int:
     sub.add_parser("stop", parents=[common], help="stop the tagteam run in this folder")
     pc = sub.add_parser("check", parents=[common], help="send one agent a tiny prompt to test the setup")
     pc.add_argument("agent")
+    pu = sub.add_parser("usage", parents=[common], help="show Claude's usage, read without running a model")
+    pu.add_argument("--refresh", action="store_true", help=argparse.SUPPRESS)
 
     args = p.parse_args(argv)
     if not args.cmd:
@@ -308,6 +445,16 @@ def main(argv=None) -> int:
         return cmd_handoff(root, args, wakeup=args.cmd == "wakeup")
     if args.cmd == "stop":
         return cmd_stop(root)
+    if args.cmd in ("build-together", "build"):
+        return cmd_build(root, args)
+    if args.cmd == "usage":
+        from . import watch
+
+        u = watch.refresh_usage()
+        if args.refresh:
+            return 0
+        print(f"Claude: {watch.usage_text(u)}" + (f" ({u['error']})" if u.get("error") else ""))
+        return 0
     if args.cmd == "gui":
         return cmd_gui(root, args)
     if args.cmd == "pet" and args.detach:
@@ -351,7 +498,7 @@ def main(argv=None) -> int:
         if args.cmd == "run":
             sup = Supervisor(root, cfg, session=session, instruction=args.instruction, wait_quiet=args.wait_quiet,
                              quiet_s=args.quiet_seconds, first=args.first, note_written=args.note_written,
-                             handoff_at=args.handoff_at, kind=args.kind)
+                             handoff_at=args.handoff_at, kind=args.kind, watch=args.watch)
         else:
             sup = Supervisor(root, cfg)
     except (ConfigError, OSError) as e:
@@ -367,8 +514,25 @@ def main(argv=None) -> int:
             from .pet import spawn
 
             spawn(root)  # prints one line and carries on if the window can't open
-        return sup.run()
+        if not args.watch:
+            return sup.run()
+        from . import watch
+
+        rc = EXIT_INTERRUPTED
+        try:
+            rc = sup.run()
+            return rc
+        finally:
+            ends = {0: "it reported the work finished", EXIT_INTERRUPTED: "it was stopped"}
+            watch.run_ended(args.watch, ends.get(rc, f"the tagteam run failed (exit {rc}, see .tagteam/handoff.log)"),
+                            failed=rc not in ends)
     if args.cmd == "status":
+        from . import watch
+
+        from .build import status_lines as build_lines
+
         print(sup.status_text())
+        for line in watch.status_lines(root) + build_lines(root):
+            print(line)
         return 0
     return sup.check_agent(args.agent)

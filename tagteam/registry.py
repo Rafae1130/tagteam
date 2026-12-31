@@ -15,7 +15,7 @@ from typing import List, Optional
 
 from .lock import pid_alive
 
-KINDS = ("discussion", "handover", "wakeup")
+KINDS = ("discussion", "handover", "wakeup", "build")
 
 
 def home() -> str:

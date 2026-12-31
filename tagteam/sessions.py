@@ -128,7 +128,8 @@ def _stat(path):
 
 def _claude_lines(path):
     """(kind, entry) for the conversation entries of the main thread: kind is 'prompt' (typed by
-    the person), 'tool' (a tool result), or 'assistant'. Subagent and bookkeeping lines are skipped."""
+    the person), 'meta' (text Claude Code adds, such as a slash command's expansion), 'tool' (a tool
+    result), or 'assistant'. Subagent and bookkeeping lines are skipped."""
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             if line.startswith('{"type":"'):
@@ -142,10 +143,10 @@ def _claude_lines(path):
             elif '"type":"user"' in line:
                 if '"tool_use_id"' in line:
                     yield "tool", None
-                elif '"isMeta":true' not in line and '"isCompactSummary":true' not in line:
+                elif '"isCompactSummary":true' not in line:
                     o = _load(line)
                     if o.get("type") == "user":
-                        yield "prompt", o
+                        yield ("meta" if o.get("isMeta") else "prompt"), o
             elif '"cwd":"' in line:
                 yield "cwd", line
 
@@ -167,6 +168,8 @@ def read_claude(path: str) -> Optional[Session]:
             if kind == "cwd":
                 if not s.cwd:
                     s.cwd = str(_load(item).get("cwd") or "")
+                continue
+            if kind == "meta":
                 continue
             last_kind = kind
             if kind == "assistant":
@@ -437,6 +440,26 @@ def known_folders(limit: int = 40) -> List[str]:
     return [cwd for _, cwd in ordered if os.path.isdir(cwd)][:limit]
 
 
+COMMAND_CHARS = 1500
+_CMD_NAME = re.compile(r"<command-name>\s*(/?[^<\s]+)\s*</command-name>")
+_CMD_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
+_NOT_WORK = {"/clear", "/compact", "/model", "/resume", "/cost", "/usage", "/status", "/config", "/help",
+             "/exit", "/login", "/logout", "/context", "/effort", "/fast", "/memory", "/permissions"}
+
+
+def slash_command(text: str) -> Optional[str]:
+    """'/name args' for a slash command the person typed (Claude Code stores it as tags), or None."""
+    m = _CMD_NAME.search(text or "")
+    if not m:
+        return None
+    name = m.group(1) if m.group(1).startswith("/") else "/" + m.group(1)
+    if name.lower() in _NOT_WORK or name.lower().startswith("/tagteam:"):
+        return None
+    a = _CMD_ARGS.search(text)
+    args = a.group(1).strip() if a else ""
+    return f"{name} {args}".strip()
+
+
 def dialog(s: Session) -> List[Tuple[str, str]]:
     """The conversation as (role, text) pairs, role 'user' or 'assistant'; tool calls left out."""
     out: List[Tuple[str, str]] = []
@@ -452,11 +475,27 @@ def dialog(s: Session) -> List[Tuple[str, str]]:
 
     try:
         if s.agent == "claude":
+            command = None  # a slash command the person typed, waiting for its expansion
             for kind, item in _claude_lines(s.path):
+                if kind == "meta":
+                    if command:
+                        body = "\n".join(_texts((item.get("message") or {}).get("content"))).strip()
+                        if len(body) > COMMAND_CHARS:
+                            body = body[:COMMAND_CHARS] + "\n[...]"
+                        put("user", f"{command}\n(the command's instructions:)\n{body}")
+                        command = None
+                    continue
+                if command:
+                    put("user", command)  # a command with no expansion, e.g. a built-in one
+                    command = None
                 if kind == "prompt":
                     for t in _texts((item.get("message") or {}).get("content")):
                         if _human(t):
                             put("user", t)
+                            break
+                        typed = slash_command(t)
+                        if typed:
+                            command = typed
                             break
                 elif kind == "assistant" and '"type":"text"' in item:
                     put("assistant", "\n".join(_texts((_load(item).get("message") or {}).get("content"))))

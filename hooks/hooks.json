@@ -1,0 +1,21 @@
+{
+  "description": "tagteam handover mode: stop a chat at the usage threshold and hand its session over",
+  "hooks": {
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "timeout": 60,
+                  "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\""}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "timeout": 30,
+                  "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\""}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "timeout": 30,
+                  "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\""}]}
+    ],
+    "StopFailure": [
+      {"hooks": [{"type": "command", "timeout": 60,
+                  "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\""}]}
+    ]
+  }
+}

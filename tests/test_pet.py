@@ -17,7 +17,7 @@ from tagteam.supervisor import Supervisor  # noqa: E402
 
 
 class PetBars(unittest.TestCase):
-    """The three bars: active runs on this computer, counted by kind, with each run's status."""
+    """The bars: active runs on this computer, counted by kind, with each run's status."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="tagteam-bars-")
@@ -61,8 +61,12 @@ class PetBars(unittest.TestCase):
                                                                    "order": ["claude", "codex"]})
         self.run_entry("discussion", "research", "Which database?",
                        live={"phase": "working", "agent": "codex", "task": "discussion: independent research"})
+        self.run_entry("build", "app", "A CSV tool",
+                       live={"phase": "working", "agent": "codex", "task": "build: testing (round 2)"})
         view = pet.overview()
-        self.assertEqual({k: len(v) for k, v in view.items()}, {"discussion": 1, "handover": 2, "wakeup": 0})
+        self.assertEqual({k: len(v) for k, v in view.items()},
+                         {"discussion": 1, "handover": 2, "wakeup": 0, "build": 1})
+        self.assertEqual(view["build"][0]["text"], "Codex: testing (round 2)")
         work, sleep = view["handover"]
         self.assertEqual((work["state"], work["color"], work["text"]), ("working", pet.agent_color("claude"),
                                                                         "Claude is working"))

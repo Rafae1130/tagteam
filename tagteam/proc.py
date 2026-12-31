@@ -39,6 +39,18 @@ def kill_tree(p: subprocess.Popen) -> None:
             pass
 
 
+def kill_pid(pid: int) -> None:
+    """Stop a tagteam run we did not start ourselves. Its agent goes with it (see below)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            os.kill(pid, signal.SIGTERM)  # tagteam turns it into a clean stop of its agent
+    except OSError:
+        pass
+
+
 CREATE_NO_WINDOW = 0x08000000
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 CREATE_SUSPENDED = 0x00000004
