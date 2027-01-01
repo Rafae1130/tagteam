@@ -295,17 +295,26 @@ class SessionRelay(Base):
         self.assertEqual(w["state"], "watching")
         self.assertIn("it reported the work finished", w["notice"])
 
-    def test_wakeup_is_counted_as_wakeup(self):
-        with open(os.path.join(self.proj, "tagteam.json"), "w", encoding="utf-8") as f:
-            json.dump({"keep_awake": False, "agents": {
-                "claude": {"command": [sys.executable, os.path.join(HERE, "fake_claude.py")], "args": []},
-                "codex": {"command": [sys.executable, os.path.join(HERE, "fake_codex.py")], "args": []}}}, f)
-        env = dict(os.environ, PYTHONPATH=ROOT, FAKE_DONE_ON="Continue", FAKE_STEP="0.01")
-        r = subprocess.run([sys.executable, "-m", "tagteam", "wakeup", "-C", self.proj, "--session", SID,
-                            "--foreground", "--quiet-seconds", "0.3"], capture_output=True, text=True, env=env, timeout=120)
+    def test_wakeup_command(self):
+        """It turns wakeup on for the chat and starts nothing that works on the session."""
+        from tagteam import wake
+
+        def wakeup(*args):
+            return subprocess.run([sys.executable, "-m", "tagteam", *args], capture_output=True, text=True,
+                                  env=dict(os.environ, PYTHONPATH=ROOT), timeout=120)
+
+        r = wakeup("wakeup", "-C", self.proj, "--session", SID)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.calls()[0]["runs"], ["wakeup"], r.stdout + r.stderr)
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "tagteam-home", "runs")), [])  # removed at the end
+        self.assertIn("Wakeup is on", r.stdout)
+        self.assertIn("/reload-plugins", r.stdout)  # the plugin's hook has not been seen in this chat
+        wake.arm(SID, self.proj, hook=True)
+        self.assertNotIn("/reload-plugins", wakeup("wakeup", "-C", self.proj, "--session", SID).stdout)
+        self.assertEqual(self.calls(), [])
+        self.assertIn("is off", wakeup("wakeup", "off", "-C", self.proj, "--session", SID).stdout)
+        self.assertIsNone(wake.load(SID))
+        wake.arm(SID, self.proj)
+        self.assertIn("is off", wakeup("stop", "-C", self.proj).stdout)
+        self.assertIsNone(wake.load(SID))
 
     def progress_run(self, **env):
         # Solo Claude with commits off, five turns at most, and a session that never says it is done.

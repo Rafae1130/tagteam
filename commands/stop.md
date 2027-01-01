@@ -1,5 +1,5 @@
 ---
-description: Stop the tagteam run in this folder (it stops its agent and saves its state).
+description: Stop tagteam in this folder - the run (it stops its agent and saves its state) and wakeup.
 allowed-tools: Bash(python3:*), Bash(python:*), Bash(py:*)
 ---
 From the project folder, run:

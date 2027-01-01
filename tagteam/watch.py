@@ -50,17 +50,21 @@ def usage_path() -> str:
 
 
 def _read(path: str) -> Optional[dict]:
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
+    for i in range(10):  # Windows refuses it at the moment another process replaces the file
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except PermissionError:
+            time.sleep(0.02 * (i + 1))
+        except (OSError, ValueError):
+            return None
+    return None
 
 
 def _write(path: str, data: dict) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.{os.getpid()}.tmp"
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     for i in range(20):  # Windows refuses the rename while another hook is reading the file
@@ -73,10 +77,14 @@ def _write(path: str, data: dict) -> None:
 
 
 def _remove(path: str) -> None:
-    try:
-        os.remove(path)
-    except OSError:
-        pass
+    for i in range(20):  # Windows refuses it while another process is reading the file
+        try:
+            os.remove(path)
+            return
+        except PermissionError:
+            time.sleep(0.02 * (i + 1))
+        except OSError:
+            return
 
 
 def load(sid: str) -> Optional[dict]:

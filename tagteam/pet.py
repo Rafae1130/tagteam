@@ -210,6 +210,16 @@ def describe(entry: dict, now: float) -> dict:
             "text": text, "usage": ", ".join(f"{n} {u:.0f}%" for n, u in usage), "usage_list": usage}
 
 
+def describe_wake(w: dict) -> dict:
+    """A chat with wakeup on: nothing runs until it hits its limit, then a script waits for the reset."""
+    from . import wake
+    root, until = str(w.get("root") or ""), wake.waiting_until(w)
+    return {"kind": "wakeup", "folder": os.path.basename(root.rstrip("\\/")) or root,
+            "title": f"chat {str(w.get('session') or '')[:8]}", "state": "sleeping" if until else "waiting",
+            "color": SLEEP_COLOR if until else GREY, "agent": "claude", "text": wake.describe(w),
+            "usage": "", "usage_list": []}
+
+
 def overview() -> dict:
     """{kind: [described run, ...]} for every active run on this computer."""
     now = time.time()
@@ -217,6 +227,11 @@ def overview() -> dict:
     for e in registry.active():
         if e.get("kind") in out:
             out[e["kind"]].append(describe(e, now))
+    try:
+        from . import wake
+        out["wakeup"] += [describe_wake(w) for w in wake.all_wakes()]
+    except Exception:
+        pass  # the pet never dies over a wakeup file
     return out
 
 

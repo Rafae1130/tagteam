@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code hook for /tagteam:handover. It runs on every prompt, tool call and turn end of every
+"""Claude Code hook for /tagteam:handover, which also turns /tagteam:wakeup on and off. It runs on every prompt, tool call and turn end of every
 chat, so the common case (handover is not on for this chat) costs one file check and nothing else.
 It always exits 0; decisions go out as JSON on stdout."""
 
@@ -17,6 +17,14 @@ def main() -> None:
         return
     sid = str(ev.get("session_id") or "")
     if not sid or "/" in sid or "\\" in sid:
+        return
+    if str(ev.get("prompt") or "").lstrip().lower().startswith("/tagteam:wakeup"):
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from tagteam import wake
+
+        out = wake.on_prompt(ev)
+        if out:
+            sys.stdout.write(json.dumps(out))
         return
     home = os.environ.get("TAGTEAM_HOME") or os.path.join(os.path.expanduser("~"), ".tagteam")
     if not os.path.isfile(os.path.join(home, "watch", sid + ".json")):

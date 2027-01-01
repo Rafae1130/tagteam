@@ -155,27 +155,54 @@ def cmd_handover_watch(root: str, args) -> int:
     return 0
 
 
-def cmd_handoff(root: str, args, wakeup: bool = False) -> int:
+def cmd_wakeup(root: str, args) -> int:
+    """Turn wakeup on or off for one chat. The plugin's hooks do the rest inside that chat (see wake.py)."""
+    from . import wake
+
+    s = _find(root, args.session)
+    if not s:
+        return EXIT_ERROR
+    if args.action == "off":
+        print(wake.disarm(s.id))
+        return 0
+    if s.agent != "claude":
+        print(f"tagteam: wakeup prompts Claude Code chats; this is a {s.agent} session. To keep it going from "
+              f"here instead: tagteam run --solo --session {s.short}", file=sys.stderr)
+        return EXIT_ERROR
+    work = s.cwd if s.cwd and os.path.isdir(s.cwd) else root
+    w = wake.arm(s.id, work, args.instruction)
+    print(f'Wakeup is on for this chat (session {s.short} "{s.title}"). Keep working here as usual.')
+    print("When the chat hits a usage limit, a small script waits and prompts this same chat to continue "
+          "5 minutes after the reset. It stays on until /tagteam:wakeup off.")
+    print("The chat has to stay open and the computer on.")
+    if not w.get("hook"):
+        print("tagteam's hook did not answer in this chat, so the prompt could not reach it yet. Run "
+              "/reload-plugins in the chat (or reopen it), then send /tagteam:wakeup again.")
+    if args.pet:
+        cmd_pet_detached(work)
+    return 0
+
+
+def cmd_handoff(root: str, args) -> int:
     """Called from inside a chat: tagteam takes over that chat's session once the chat goes quiet."""
-    if not wakeup and not args.now:
+    if not args.now:
         return cmd_handover_watch(root, args)
     s = _find(root, args.session)
     if not s:
         return EXIT_ERROR
     work = s.cwd if s.cwd and os.path.isdir(s.cwd) else root
-    solo = wakeup or getattr(args, "solo", False)
-    to = None if wakeup else args.to  # who takes over at the limit; never an instant switch
-    at = None if solo else getattr(args, "handoff_at", None)
+    solo = args.solo
+    to = args.to  # who takes over at the limit; never an instant switch
+    at = None if solo else args.handoff_at
     argv = ["run", "-C", work, "--session", s.spec, "--wait-quiet", "--quiet-seconds", str(args.quiet_seconds)]
     if solo:
         argv.append("--solo")
-    argv += ["--kind", "wakeup" if wakeup else "handover"]
+    argv += ["--kind", "wakeup" if solo else "handover"]
     if to:
         argv += ["--secondary", to]
     if at is not None:
         argv += ["--handoff-at", str(at)]
-    if not wakeup:
-        argv.append("--note-written")
+    argv.append("--note-written")
     if args.instruction:
         argv += ["--instruction", args.instruction]
     if args.no_commit:
@@ -205,20 +232,14 @@ def cmd_handoff(root: str, args, wakeup: bool = False) -> int:
     log = os.path.join(work, ".tagteam", "handoff.log")
     p = proc.spawn_detached([proc.python_exe(), "-m", "tagteam"] + argv, log, cwd=work, env=proc.module_env())
     lead, other = sup.main, sup.secondary
-    if wakeup:
-        plan = (f"{lead} continues this session; whenever it reaches its usage limit, tagteam sleeps until the "
-                "reset and wakes it up again")
-    elif other:
+    if other:
         plan = (f"{lead} continues this session; when one of its usage windows reaches "
                 f"{sup.max_usage(lead):.0f}%, {other} takes over, and {lead} gets the session back after its reset")
     else:
         plan = f"{lead} continues this session and sleeps through its usage limits"
     print(f"tagteam (pid {p.pid}) starts once this chat has been quiet for {args.quiet_seconds:.0f} s: {plan}.")
-    if not wakeup:
-        print(f"Before this chat stops: overwrite {cfg['handoff_file']} with a handoff note (goal, done, in progress, "
-              "next steps). Then stop working in this chat; tagteam continues the session.")
-    else:
-        print("Stop working in this chat now; tagteam continues the session.")
+    print(f"Before this chat stops: overwrite {cfg['handoff_file']} with a handoff note (goal, done, in progress, "
+          "next steps). Then stop working in this chat; tagteam continues the session.")
     if args.codex_gui:
         print("Codex works in the Codex app: its thread opens there, so you can watch it and type into it.")
     print(f'Watch: tagteam pet -C "{work}"   Stop: tagteam stop -C "{work}"   Log: {log}')
@@ -297,6 +318,10 @@ def cmd_build(root: str, args) -> int:
 
 
 def cmd_stop(root: str) -> int:
+    from . import wake
+
+    for w in wake.all_wakes(root):
+        print(f"Chat {w['session'][:8]}: {wake.disarm(w['session'])}")
     data = active_run(root)
     if not data:
         print(f"No tagteam run is active in {root}.")
@@ -383,26 +408,29 @@ def main(argv=None) -> int:
     ps = sub.add_parser("sessions", parents=[common], help="list the Claude Code and Codex sessions of a folder")
     ps.add_argument("--all", action="store_true", help="list the folders that have sessions instead")
 
-    for name, text in (("handover", "hand this chat's session over when Claude reaches 95%% of a usage window"),
-                       ("wakeup", "resume this chat's session automatically after each usage-limit reset")):
-        ph = sub.add_parser(name, parents=[common], help=text, aliases=["handoff"] if name == "handover" else [])
-        ph.add_argument("--session", default="latest", help="session id (default: the newest one in the folder)")
-        if name == "handover":
-            ph.add_argument("action", nargs="?", choices=["on", "off"], default="on",
-                            help="on (default): watch this chat and hand it over at the threshold, until "
-                                 "turned off; off: stop watching, and stop the other agent if it has the session")
-            ph.add_argument("--now", action="store_true",
-                            help="hand the session over now instead, once the chat has been quiet for 30 s")
-            ph.add_argument("--to", help="agent that takes over when this session's agent reaches the "
-                                         "threshold (default: the other configured agent); it does not switch now")
-            ph.add_argument("--handoff-at", type=float, help="hand over at this %% of a usage window (default 95)")
-            ph.add_argument("--solo", action="store_true", help="no second agent: sleep through limits")
-        ph.add_argument("--instruction", help="what to do next (default: continue where it left off)")
-        ph.add_argument("--no-commit", action="store_true", help="do not commit after each turn")
-        ph.add_argument("--pet", action="store_true", help="also open the floating status window")
-        ph.add_argument("--foreground", action="store_true", help="run here instead of in the background")
-        ph.add_argument("--quiet-seconds", type=float, default=30, help=argparse.SUPPRESS)
-        ph.add_argument("--codex-gui", action="store_true", help="run Codex in the Codex desktop app (Windows/macOS) so you can watch it, instead of headless")
+    ph = sub.add_parser("handover", parents=[common], aliases=["handoff"],
+                        help="hand this chat's session over when Claude reaches 95%% of a usage window")
+    ph.add_argument("action", nargs="?", choices=["on", "off"], default="on",
+                    help="on (default): watch this chat and hand it over at the threshold, until "
+                         "turned off; off: stop watching, and stop the other agent if it has the session")
+    ph.add_argument("--now", action="store_true",
+                    help="hand the session over now instead, once the chat has been quiet for 30 s")
+    ph.add_argument("--to", help="agent that takes over when this session's agent reaches the "
+                                 "threshold (default: the other configured agent); it does not switch now")
+    ph.add_argument("--handoff-at", type=float, help="hand over at this %% of a usage window (default 95)")
+    ph.add_argument("--solo", action="store_true", help="no second agent: sleep through limits")
+    ph.add_argument("--no-commit", action="store_true", help="do not commit after each turn")
+    ph.add_argument("--foreground", action="store_true", help="run here instead of in the background")
+    ph.add_argument("--quiet-seconds", type=float, default=30, help=argparse.SUPPRESS)
+    ph.add_argument("--codex-gui", action="store_true", help="run Codex in the Codex desktop app (Windows/macOS) so you can watch it, instead of headless")
+
+    pw = sub.add_parser("wakeup", parents=[common],
+                        help="prompt this chat to continue 5 minutes after each usage-limit reset")
+    pw.add_argument("action", nargs="?", choices=["on", "off"], default="on")
+    for q in (ph, pw):
+        q.add_argument("--session", default="latest", help="session id (default: the newest one in the folder)")
+        q.add_argument("--instruction", help="what to do next (default: continue where it left off)")
+        q.add_argument("--pet", action="store_true", help="also open the floating status window")
 
     pd = sub.add_parser("discuss", parents=[common], help="two agents discuss a question until they agree")
     pd.add_argument("topic", nargs="*", help="the question or task to discuss")
@@ -450,8 +478,10 @@ def main(argv=None) -> int:
         return cmd_init(root, args)
     if args.cmd == "sessions":
         return cmd_sessions(root, args)
-    if args.cmd in ("handover", "handoff", "wakeup"):
-        return cmd_handoff(root, args, wakeup=args.cmd == "wakeup")
+    if args.cmd in ("handover", "handoff"):
+        return cmd_handoff(root, args)
+    if args.cmd == "wakeup":
+        return cmd_wakeup(root, args)
     if args.cmd == "stop":
         return cmd_stop(root)
     if args.cmd in ("build-together", "build"):
@@ -543,12 +573,12 @@ def main(argv=None) -> int:
             watch.run_ended(args.watch, ends.get(rc, f"the tagteam run failed (exit {rc}, see .tagteam/handoff.log)"),
                             failed=rc not in ends)
     if args.cmd == "status":
-        from . import watch
+        from . import wake, watch
 
         from .build import status_lines as build_lines
 
         print(sup.status_text())
-        for line in watch.status_lines(root) + build_lines(root):
+        for line in watch.status_lines(root) + wake.status_lines(root) + build_lines(root):
             print(line)
         return 0
     return sup.check_agent(args.agent)

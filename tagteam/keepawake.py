@@ -29,7 +29,7 @@ def keep_awake(enabled: bool = True):
             helper = subprocess.Popen(
                 ["systemd-inhibit", "--what=idle:sleep", "--who=tagteam",
                  "--why=Waiting for coding-agent usage limits to reset", "--mode=block",
-                 "sleep", "infinity"],
+                 "sh", "-c", f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 15; done"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass  # best effort; tagteam still works, the machine just may sleep

@@ -152,7 +152,7 @@ chat afterwards).
 |---|---|
 | `/tagteam:handover [off] [codex\|claude] [instruction]` | Turns on handover for this chat until `/tagteam:handover off`. Keep working in the chat as usual. When Claude reaches 95% of its 5-hour or weekly window, tagteam stops the chat and blocks its prompts; only then does Claude write `HANDOFF.md` (from a copy of the session) and Codex continue the work in the background. Claude gets it back after the reset. When that run ends, the chat works again and its next message is told what happened. `off` stops Codex and gives the session back to the chat at once. Codex runs headless. |
 | `/tagteam:handover_gui [off] [codex\|claude] [instruction]` | The same, but Codex works in the Codex desktop app, where you can watch it and type into its thread. |
-| `/tagteam:wakeup [instruction]` | This session keeps going on its own: at each usage limit tagteam sleeps until the reset and resumes it. |
+| `/tagteam:wakeup [off] [instruction]` | This chat keeps going after usage limits. When it hits one, a small script waits and prompts this same chat to continue 5 minutes after the reset. The chat stays yours the whole time; nothing else takes it over. |
 | `/tagteam:discussion <question>` | Claude and Codex discuss the question until they agree; the chat shows you the final answer. Codex runs headless. |
 | `/tagteam:discussion_gui <question>` | The same, but Codex's side of the discussion runs in the Codex desktop app. |
 | `/tagteam:build-together <what to build>` | Claude builds the project in this folder and writes build notes (how to build, run and use it). Codex then tests it as an expert tester who sees only your description and those notes, never Claude's conversation, and writes a report with findings and a PASS or FAIL verdict. Claude fixes what the report found, Codex tests again, and so on until Codex passes it or 5 rounds are done (`--rounds N`). Runs in the background; `/tagteam:status` shows the round and the verdicts. |
@@ -179,6 +179,22 @@ In the Codex app modes, a new Codex thread starts with a one-word turn ("ready")
 cannot open a thread with a prompt in it; the real task then runs in the app, so you can watch it
 from its first command.
 
+### How wakeup works
+
+Nothing runs until the chat hits a usage limit. Then the plugin's `StopFailure` hook starts a small
+Python script inside that chat. It reads the reset time from Claude's usage (or from the error
+message), sleeps, and ends five minutes after the reset with the exit code that makes Claude Code
+start the chat's next turn. So the original chat continues, with its agents and its whole
+conversation. Waiting uses no quota and no model. You can turn wakeup on while the limit is already
+hit: the hook does it, not Claude.
+
+If the chat is already working again by then (you wrote something, or Claude Code's own "Continue
+automatically at usage limit" setting was faster), the script ends without a word. It keeps the
+computer from going to sleep while it waits. The chat has to stay open: closing it ends the script.
+This needs a Claude Code version whose hooks know `asyncRewake`. After installing or updating tagteam,
+run `/reload-plugins` in chats that were already open. To keep a session going without an open chat,
+use `tagteam run --solo --session <id>`.
+
 ### How handover mode works
 
 The plugin adds hooks that run on each prompt, tool call and turn end of every chat. In a chat
@@ -198,7 +214,7 @@ Max logins; with an API key, handover happens when Claude hits its limit.
 
 The commands run the plugin's own copy of tagteam (`bin/tagteam.py`), so nothing else needs to be
 installed besides Python 3.9+. The same things work from a terminal: `tagteam handover [off]`,
-`tagteam wakeup` (both take `--session <id>`), `tagteam discuss "question"`,
+`tagteam wakeup [off]` (both take `--session <id>`), `tagteam discuss "question"`,
 `tagteam build-together "what to build"` (`--builder`, `--tester`, `--rounds`). `tagteam handover --now`
 hands a session over right away instead (it waits until the chat has been quiet for 30 s, then
 takes over), and `tagteam usage` shows Claude's usage. Add `--codex-gui` to any
@@ -248,7 +264,7 @@ The pet is a small window that floats on top of your other windows. It has four 
 Discussion, Handover, Wakeup and Build, and each one counts the tagteam runs of that kind that are
 active on this computer right now, in any folder. Each run is one segment of its bar: in the
 working agent's colour, blue while it sleeps through a usage limit, grey while it waits (for
-example for the chat to go quiet). Hover over a bar to see each run's folder, session, status
+example for the chat to go quiet, or for a chat with wakeup on to hit its next limit). Hover over a bar to see each run's folder, session, status
 and usage. The creature on top shows the busiest of them. A plain `tagteam run` counts as a
 handover when it has a second agent and as a wakeup when it runs solo.
 

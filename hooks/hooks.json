@@ -1,5 +1,5 @@
 {
-  "description": "tagteam handover mode: stop a chat at the usage threshold and hand its session over",
+  "description": "tagteam: hand a chat's session over at the usage threshold (handover), and prompt a chat to carry on after its usage limit resets (wakeup)",
   "hooks": {
     "UserPromptSubmit": [
       {"hooks": [{"type": "command", "timeout": 60,
@@ -15,7 +15,10 @@
     ],
     "StopFailure": [
       {"hooks": [{"type": "command", "timeout": 60,
-                  "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\""}]}
+                  "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/bin/hook.py\""}]},
+      {"matcher": "rate_limit",
+       "hooks": [{"type": "command", "asyncRewake": true, "timeout": 700000,
+                  "command": "if python3 -c '' 2>/dev/null; then python3 \"${CLAUDE_PLUGIN_ROOT}/bin/wake.py\"; else python \"${CLAUDE_PLUGIN_ROOT}/bin/wake.py\"; fi"}]}
     ]
   }
 }
